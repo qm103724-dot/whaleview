@@ -454,6 +454,17 @@ public class MainActivity extends Activity {
                 toast(on ? "已常亮（听完记得关）" : "已恢复");
             }
         });
+        row(c1, "画中画（小窗看视频）").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (android.os.Build.VERSION.SDK_INT < 26) { toast("系统版本过低，不支持画中画"); return; }
+                try {
+                    android.app.PictureInPictureParams.Builder pb = new android.app.PictureInPictureParams.Builder();
+                    pb.setAspectRatio(new android.util.Rational(16, 9));
+                    enterPictureInPictureMode(pb.build());
+                    closeOverlay();
+                } catch (Throwable t) { toast("进入画中画失败：" + t); }
+            }
+        });
         row(c1, "媒体列表（视频/图片）").setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { mediaList(); }
         });
@@ -499,17 +510,23 @@ public class MainActivity extends Activity {
         final EditText cat = field(c1, "分类（如：教程 / 视频 / 待读）", "", false);
         row(c1, "收藏当前页面").setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                try {
-                    org.json.JSONArray arr = new org.json.JSONArray(sp.getString("marks", "[]"));
-                    org.json.JSONObject o = new org.json.JSONObject();
-                    o.put("t", web.getTitle() == null ? web.getUrl() : web.getTitle());
-                    o.put("u", web.getUrl());
-                    o.put("c", cat.getText().toString().trim());
-                    o.put("at", System.currentTimeMillis());
-                    arr.put(o);
-                    sp.edit().putString("marks", arr.toString()).apply();
-                    toast("已收藏（" + arr.length() + "）");
-                } catch (Throwable t) { toast("收藏失败"); }
+                final String category = cat.getText().toString().trim();
+                captureCover(new Callback() {
+                    @Override public void done(String cover) {
+                        try {
+                            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("marks", "[]"));
+                            org.json.JSONObject o = new org.json.JSONObject();
+                            o.put("t", web.getTitle() == null ? web.getUrl() : web.getTitle());
+                            o.put("u", web.getUrl());
+                            o.put("c", category);
+                            o.put("img", cover == null ? "" : cover);
+                            o.put("at", System.currentTimeMillis());
+                            arr.put(o);
+                            sp.edit().putString("marks", arr.toString()).apply();
+                            toast("已收藏（" + arr.length() + "）" + (cover.isEmpty() ? "" : " 含封面"));
+                        } catch (Throwable t) { toast("收藏失败"); }
+                    }
+                });
             }
         });
         final EditText search = field(c1, "搜索收藏…", "", false);
@@ -535,6 +552,25 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 抓当前页封面（og:image 或第一张大图） */
+    private void captureCover(final Callback cb) {
+        web.evaluateJavascript("(function(){try{"
+            + "var m=document.querySelector('meta[property=\"og:image\"]');"
+            + "var u=m&&m.content?m.content:'';"
+            + "if(!u){var ims=document.querySelectorAll('img');"
+            + "for(var i=0;i<ims.length;i++){var s=ims[i].currentSrc||ims[i].src||'';if(s&&(s.indexOf('http')===0)){u=s;break;}}}"
+            + "return u||'';}catch(e){return '';}})();",
+            new android.webkit.ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    String u = value == null ? "" : value;
+                    if (u.startsWith("\"") && u.endsWith("\"")) u = u.substring(1, u.length() - 1);
+                    cb.done(u);
+                }
+            });
+    }
+
+    public interface Callback { void done(String cover); }
+
     private void listMarks(String kw) {
         try {
             org.json.JSONArray arr = new org.json.JSONArray(sp.getString("marks", "[]"));
@@ -548,11 +584,71 @@ public class MainActivity extends Activity {
                 urls.add(u);
             }
             if (rows.isEmpty()) { toast("没有匹配的收藏"); return; }
-            new AlertDialog.Builder(this).setTitle("收藏（" + rows.size() + "）")
-                .setItems(rows.toArray(new String[0]), new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { web.loadUrl(urls.get(w)); closeOverlay(); }
-                }).show();
+            showMarksWithCovers(rows, urls);
         } catch (Throwable t) { toast("读取失败"); }
+    }
+
+    /** 带封面缩略图的收藏列表 */
+    private void showMarksWithCovers(java.util.List<String> rows, final java.util.List<String> urls) {
+        final android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(d(12), d(10), d(12), d(10));
+        sv.addView(col);
+        org.json.JSONArray arr;
+        java.util.List<org.json.JSONObject> objs = new java.util.ArrayList<org.json.JSONObject>();
+        try {
+            arr = new org.json.JSONArray(sp.getString("marks", "[]"));
+            for (int i = arr.length() - 1; i >= 0; i--) objs.add(arr.getJSONObject(i));
+        } catch (Throwable ignored) {}
+        for (final org.json.JSONObject o : objs) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(d(6), d(8), d(6), d(8));
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setBackgroundColor(0x22FFFFFF);
+            iv.setLayoutParams(new LinearLayout.LayoutParams(d(74), d(48)));
+            iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            r.addView(iv);
+            LinearLayout tx = new LinearLayout(this);
+            tx.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams txp = new LinearLayout.LayoutParams(0, -2, 1f);
+            txp.leftMargin = d(10);
+            r.addView(tx, txp);
+            TextView t1 = new TextView(this);
+            String c = o.optString("c");
+            t1.setText((c.isEmpty() ? "" : "[" + c + "] ") + o.optString("t", o.optString("u")));
+            t1.setTextColor(C_TEXT);
+            t1.setTextSize(13);
+            t1.setMaxLines(2);
+            tx.addView(t1);
+            TextView t2 = new TextView(this);
+            t2.setText(shorten(o.optString("u")));
+            t2.setTextColor(C_SUB);
+            t2.setTextSize(10);
+            tx.addView(t2);
+            r.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { web.loadUrl(o.optString("u")); closeOverlay(); }
+            });
+            col.addView(r);
+            String img = o.optString("img");
+            if (!img.isEmpty()) loadThumb(iv, img);
+        }
+        new AlertDialog.Builder(this).setTitle("收藏（带封面）").setView(sv)
+            .setPositiveButton("好", null).show();
+    }
+
+    private void loadThumb(final android.widget.ImageView iv, final String url) {
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                final android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeStream(c.getInputStream());
+                if (bmp != null) runOnUiThread(new Runnable() { @Override public void run() { iv.setImageBitmap(bmp); }});
+            } catch (Throwable ignored) {}
+        }}).start();
     }
 
     private void importMarks() {
@@ -1142,6 +1238,25 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, android.content.res.Configuration cfg) {
+        super.onPictureInPictureModeChanged(inPip, cfg);
+        if (web == null) return;
+        ViewGroup parent = (ViewGroup) web.getParent();
+        if (parent == null) return;
+        if (inPip) {
+            web.setPadding(0, 0, 0, 0);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+            lp.topMargin = 0;
+            lp.bottomMargin = 0;
+            web.setLayoutParams(lp);
+        } else {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) web.getLayoutParams();
+            lp.topMargin = d(52);
+            lp.bottomMargin = d(60);
+            web.setLayoutParams(lp);
+        }
+    }
 
     @Override public void onBackPressed() {
         if (overlay != null) { closeOverlay(); return; }
