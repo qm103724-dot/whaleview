@@ -1,0 +1,6 @@
+classes/
+dex/
+*.apk
+*.apk.idsig
+unsigned.apk
+aligned.apk
