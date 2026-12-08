@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         web.loadUrl(sp.getString("lastUrl", HOME));
+        if (!sp.getBoolean("introDone", false)) showIntro();
     }
 
     // ---------------- 基础 UI ----------------
@@ -96,6 +97,11 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient());
+        web.setDownloadListener(new android.webkit.DownloadListener() {
+            @Override public void onDownloadStart(String url, String ua, String cd, String mime, long len) {
+                startDownload(url, cd, mime, len);
+            }
+        });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1);
         lp.topMargin = d(52);
         lp.bottomMargin = d(60);
@@ -165,6 +171,39 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-1, d(60));
         blp.gravity = Gravity.BOTTOM;
         parent.addView(bar, blp);
+    }
+
+    /** 分步引导（每次只讲一件事，可跳过） */
+    private void showIntro() {
+        final String[][] steps = {
+            {"欢迎用鲸看", "顶部地址栏输入网址或搜索，下面「功能」里有四大能力。", "开始"},
+            {"视频播放", "「功能 → 视频播放增强」：0.5x~4x 倍速，按站点记住；双击视频快进/快退 10 秒。", "下一个"},
+            {"元素隐藏", "长按网页 → 点广告/弹窗元素 → 确认隐藏，规则按站点记住，可导出分享。", "下一个"},
+            {"阅读与 AI", "「极简阅读模式」提正文、导 TXT/PDF；「AI 助手」填自己的接口，一键总结/翻译。", "知道了"},
+        };
+        final int[] i = {0};
+        final AlertDialog[] dlg = new AlertDialog[1];
+        Runnable show = new Runnable() {
+            @Override public void run() {
+                if (i[0] >= steps.length) { sp.edit().putBoolean("introDone", true).apply(); return; }
+                String[] st = steps[i[0]];
+                dlg[0] = new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(st[0]).setMessage(st[1])
+                    .setPositiveButton(st[2], new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            i[0]++;
+                            if (i[0] >= steps.length) sp.edit().putBoolean("introDone", true).apply();
+                            else new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                                @Override public void run() { showIntro(); }
+                            });
+                        }
+                    })
+                    .setNegativeButton(i[0] == 0 ? "跳过" : null, new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { sp.edit().putBoolean("introDone", true).apply(); }
+                    }).show();
+            }
+        };
+        show.run();
     }
 
     // ---------------- 面板 ----------------
@@ -322,6 +361,30 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams g2p = new LinearLayout.LayoutParams(-1, -2);
         g2p.topMargin = d(10);
         col.addView(grid2, g2p);
+
+        LinearLayout grid3 = new LinearLayout(this);
+        grid3.setOrientation(LinearLayout.HORIZONTAL);
+        grid3.addView(featureCard("收藏与历史", "分类 · 搜索 · 导入", new View.OnClickListener() {
+            @Override public void onClick(View v) { showMarks(); }
+        }), lpGrid());
+        grid3.addView(featureCard("字幕 / 文案", "提取 · 复制 · AI 总结", new View.OnClickListener() {
+            @Override public void onClick(View v) { subtitleTool(); }
+        }), lpGrid());
+        LinearLayout.LayoutParams g3p = new LinearLayout.LayoutParams(-1, -2);
+        g3p.topMargin = d(10);
+        col.addView(grid3, g3p);
+
+        LinearLayout grid4 = new LinearLayout(this);
+        grid4.setOrientation(LinearLayout.HORIZONTAL);
+        grid4.addView(featureCard("下载管理器", "网页文件 · 下载记录", new View.OnClickListener() {
+            @Override public void onClick(View v) { showDownloads(); }
+        }), lpGrid());
+        grid4.addView(featureCard("隐私控制中心", "清记录 · 看本地数据", new View.OnClickListener() {
+            @Override public void onClick(View v) { showSettings(); }
+        }), lpGrid());
+        LinearLayout.LayoutParams g4p = new LinearLayout.LayoutParams(-1, -2);
+        g4p.topMargin = d(10);
+        col.addView(grid4, g4p);
     }
 
     private LinearLayout.LayoutParams lpGrid() {
@@ -359,7 +422,7 @@ public class MainActivity extends Activity {
         LinearLayout c1 = card(col, "倍速（按站点记忆）");
         LinearLayout rowBtns = new LinearLayout(this);
         rowBtns.setOrientation(LinearLayout.HORIZONTAL);
-        final float[] speeds = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f};
+        final float[] speeds = {0.5f, 1f, 1.5f, 2f, 3f, 4f};
         for (final float s : speeds) {
             Button b = new Button(this);
             b.setText(s + "x");
@@ -426,6 +489,106 @@ public class MainActivity extends Activity {
             }
         });
         note(c1, "用法：长按页面 → 元素高亮 → 点一下 → 确认隐藏。规则只作用于该网站。");
+    }
+
+    // ---------------- 收藏 / 历史 ----------------
+    private void showMarks() {
+        panel("收藏与历史", "分类 · 搜索 · 导入导出");
+        LinearLayout col = panelCol();
+        LinearLayout c1 = card(col, "收藏当前页");
+        final EditText cat = field(c1, "分类（如：教程 / 视频 / 待读）", "", false);
+        row(c1, "收藏当前页面").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(sp.getString("marks", "[]"));
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("t", web.getTitle() == null ? web.getUrl() : web.getTitle());
+                    o.put("u", web.getUrl());
+                    o.put("c", cat.getText().toString().trim());
+                    o.put("at", System.currentTimeMillis());
+                    arr.put(o);
+                    sp.edit().putString("marks", arr.toString()).apply();
+                    toast("已收藏（" + arr.length() + "）");
+                } catch (Throwable t) { toast("收藏失败"); }
+            }
+        });
+        final EditText search = field(c1, "搜索收藏…", "", false);
+        row(c1, "查看 / 搜索收藏").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { listMarks(search.getText().toString().trim()); }
+        });
+        row(c1, "导出收藏（复制 JSON）").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("marks", sp.getString("marks", "[]")));
+                toast("已复制");
+            }
+        });
+        row(c1, "导入收藏（粘贴 JSON）").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { importMarks(); }
+        });
+        LinearLayout c2 = card(col, "历史");
+        row(c2, "查看历史").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { listHistory(); }
+        });
+        row(c2, "清空历史").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sp.edit().putString("history", "[]").apply(); toast("已清空"); }
+        });
+    }
+
+    private void listMarks(String kw) {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("marks", "[]"));
+            final java.util.List<String> urls = new java.util.ArrayList<String>();
+            java.util.List<String> rows = new java.util.ArrayList<String>();
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                String t = o.optString("t"), u = o.optString("u"), c = o.optString("c");
+                if (!kw.isEmpty() && !(t + u + c).toLowerCase().contains(kw.toLowerCase())) continue;
+                rows.add((c.isEmpty() ? "" : "[" + c + "] ") + t);
+                urls.add(u);
+            }
+            if (rows.isEmpty()) { toast("没有匹配的收藏"); return; }
+            new AlertDialog.Builder(this).setTitle("收藏（" + rows.size() + "）")
+                .setItems(rows.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { web.loadUrl(urls.get(w)); closeOverlay(); }
+                }).show();
+        } catch (Throwable t) { toast("读取失败"); }
+    }
+
+    private void importMarks() {
+        final EditText et = field(panelCol(), "粘贴收藏 JSON（数组）", "", false);
+        et.setMinLines(4);
+        row(panelCol(), "确认导入").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    String txt = et.getText().toString().trim();
+                    int a = txt.indexOf('['), b2 = txt.lastIndexOf(']');
+                    org.json.JSONArray add = new org.json.JSONArray(txt.substring(a, b2 + 1));
+                    org.json.JSONArray cur = new org.json.JSONArray(sp.getString("marks", "[]"));
+                    for (int i = 0; i < add.length(); i++) cur.put(add.getJSONObject(i));
+                    sp.edit().putString("marks", cur.toString()).apply();
+                    toast("已导入 " + add.length() + " 条");
+                } catch (Throwable t) { toast("格式不对"); }
+            }
+        });
+    }
+
+    private void listHistory() {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("history", "[]"));
+            final java.util.List<String> urls = new java.util.ArrayList<String>();
+            java.util.List<String> rows = new java.util.ArrayList<String>();
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                rows.add(o.optString("t", o.optString("u")));
+                urls.add(o.optString("u"));
+            }
+            if (rows.isEmpty()) { toast("还没有历史"); return; }
+            new AlertDialog.Builder(this).setTitle("历史记录")
+                .setItems(rows.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { web.loadUrl(urls.get(w)); closeOverlay(); }
+                }).show();
+        } catch (Throwable t) { toast("读取失败"); }
     }
 
     // ---------------- 03 AI 助手 ----------------
@@ -512,7 +675,26 @@ public class MainActivity extends Activity {
                 web.reload(); showSettings();
             }
         });
-        LinearLayout c2 = card(col, "数据");
+        LinearLayout c2 = card(col, "隐私控制中心");
+        row(c2, "清除浏览记录").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sp.edit().putString("history", "[]").apply(); toast("已清除记录"); }
+        });
+        row(c2, "查看本机保存的数据").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("收藏：").append(countJson("marks")).append(" 条\n");
+                sb.append("历史：").append(countJson("history")).append(" 条\n");
+                sb.append("下载记录：").append(countJson("downloads")).append(" 条\n");
+                sb.append("自定义隐藏规则：").append(siteRuleCount()).append(" 条\n");
+                sb.append("AI 配置：").append(sp.getString("aiKey", "").isEmpty() ? "未设置" : "已设置").append("\n");
+                sb.append("\n以上数据全部保存在本机，卸载即清除。");
+                new AlertDialog.Builder(MainActivity.this).setTitle("本地数据").setMessage(sb.toString())
+                    .setPositiveButton("好", null).show();
+            }
+        });
+        row(c2, "清除自定义隐藏规则").setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sp.edit().putString("rules", "{}").apply(); web.reload(); toast("已清除"); }
+        });
         row(c2, "清除缓存与 Cookie").setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 CookieManager.getInstance().removeAllCookies(null);
@@ -529,6 +711,72 @@ public class MainActivity extends Activity {
     }
 
     // ---------------- 关于 ----------------
+    private int countJson(String key) {
+        try { return new org.json.JSONArray(sp.getString(key, "[]")).length(); } catch (Throwable t) { return 0; }
+    }
+
+    private int siteRuleCount() {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(sp.getString("rules", "{}"));
+            int n = 0;
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) { n += o.optJSONArray(it.next()).length(); }
+            return n;
+        } catch (Throwable t) { return 0; }
+    }
+
+    /** 字幕助手：提取页面字幕/文案 */
+    private void subtitleTool() {
+        web.evaluateJavascript("(function(){try{"
+            + "var out=[];var els=document.querySelectorAll('[class*=subtitle],[class*=caption],[class*=danmu-text]');"
+            + "for(var i=0;i<els.length&&out.length<200;i++){var t=(els[i].innerText||'').trim();if(t)out.push(t);}"
+            + "var tr=document.querySelectorAll('track');"
+            + "for(var j=0;j<tr.length;j++){out.push('[字幕轨道]'+(tr[j].src||''));}"
+            + "return out.join('\n');}catch(e){return '';}})();",
+            new android.webkit.ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    String txt = value == null ? "" : value;
+                    if (txt.startsWith("\"") && txt.endsWith("\"")) txt = txt.substring(1, txt.length() - 1);
+                    txt = txt.replace("\\n", "\n").replace("\\\"", "\"");
+                    final String out = txt;
+                    if (out.trim().isEmpty()) { toast("这个页面没抓到字幕/文案"); return; }
+                    new AlertDialog.Builder(MainActivity.this).setTitle("字幕 / 文案（" + out.length() + " 字）")
+                        .setMessage(out.length() > 3000 ? out.substring(0, 3000) + "…" : out)
+                        .setPositiveButton("复制", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("subtitle", out));
+                                toast("已复制");
+                            }
+                        })
+                        .setNeutralButton("发给 AI", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { aiWithContent(out); }
+                        }).show();
+                }
+            });
+    }
+
+    private void aiWithContent(String content) {
+        final String base = sp.getString("aiBase", "https://api.deepseek.com");
+        final String model = sp.getString("aiModel", "deepseek-chat");
+        final String key = sp.getString("aiKey", "");
+        if (key.isEmpty()) { toast("先去 AI 助手填 Key"); return; }
+        toast("AI 总结中…");
+        new Thread(new Runnable() { @Override public void run() {
+            final String r = callAi(base, model, key, "请总结以下字幕/文案的要点：", content);
+            runOnUiThread(new Runnable() { @Override public void run() {
+                new AlertDialog.Builder(MainActivity.this).setTitle("AI 总结").setMessage(r)
+                    .setPositiveButton("复制", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("ai", r));
+                            toast("已复制");
+                        }
+                    }).show();
+            }});
+        }}).start();
+    }
+
     private void showAbout() {
         panel("关于鲸看", "Clean Web. Better Experience.");
         LinearLayout col = panelCol();
@@ -587,6 +835,49 @@ public class MainActivity extends Activity {
     }
 
     // ---------------- 核心 JS ----------------
+    private void startDownload(String url, String cd, String mime, long len) {
+        try {
+            if (!url.startsWith("http")) { toast("这个链接不能下载"); return; }
+            String name = null;
+            try { if (cd != null) name = android.webkit.URLUtil.guessFileName(url, cd, mime); } catch (Throwable ignored) {}
+            android.app.DownloadManager dm = (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            android.app.DownloadManager.Request req = new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+            req.setTitle(name == null ? "鲸看下载" : name);
+            req.setDescription("来自 " + host());
+            req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir("Download", "鲸看/" + (name == null ? "file" : name));
+            String ck = CookieManager.getInstance().getCookie(url);
+            if (ck != null) req.addRequestHeader("Cookie", ck);
+            long id = dm.enqueue(req);
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("downloads", "[]"));
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("u", url); o.put("n", name == null ? "" : name); o.put("at", System.currentTimeMillis());
+            arr.put(o);
+            while (arr.length() > 100) arr.remove(0);
+            sp.edit().putString("downloads", arr.toString()).apply();
+            toast("已加入下载：Download/鲸看/");
+        } catch (Throwable t) { toast("下载失败：" + t); }
+    }
+
+    private void showDownloads() {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(sp.getString("downloads", "[]"));
+            StringBuilder sb = new StringBuilder();
+            if (arr.length() == 0) sb.append("还没有下载记录。");
+            for (int i = arr.length() - 1; i >= 0; i--) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                String n = o.optString("n");
+                sb.append("· ").append(n.isEmpty() ? o.optString("u") : n).append("\n");
+                sb.append("  ").append(shorten(o.optString("u"))).append("\n");
+            }
+            new AlertDialog.Builder(this).setTitle("下载管理器").setMessage(sb.toString())
+                .setPositiveButton("好", null)
+                .setNeutralButton("打开下载目录", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { toast("文件在：Download/鲸看/"); }
+                }).show();
+        } catch (Throwable t) { toast("读取失败"); }
+    }
+
     private String host() {
         try {
             String u = web.getUrl();
